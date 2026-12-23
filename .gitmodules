@@ -1,0 +1,6 @@
+[submodule "modules/motion-cam"]
+	path = modules/motion-cam
+	url = https://github.com/Mahbodbe/esp32s3-motion-cam.git
+[submodule "modules/doorlock"]
+	path = modules/doorlock
+	url = https://github.com/Mahbodbe/esp32-doorlock.git
