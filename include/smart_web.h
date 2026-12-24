@@ -5,14 +5,19 @@
 #include "stream_server.h"
 
 static httpd_handle_t statusHttpd = nullptr;
+static SemaphoreHandle_t lcdMutex = nullptr;
 static String lcdLine1 = "NORMAL | ARM:OFF";
 static String lcdLine2 = "System Ready";
 static bool lcdAlarm = false;
 
 inline void updateLcdStatus(const String& l1, const String& l2, bool alarmOn = false) {
-    lcdLine1 = l1;
-    lcdLine2 = l2;
-    lcdAlarm = alarmOn;
+    if (!lcdMutex) lcdMutex = xSemaphoreCreateMutex();
+    if (lcdMutex && xSemaphoreTake(lcdMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        lcdLine1 = l1;
+        lcdLine2 = l2;
+        lcdAlarm = alarmOn;
+        xSemaphoreGive(lcdMutex);
+    }
 }
 
 static esp_err_t smartIndexHandler(httpd_req_t* req) {
@@ -70,7 +75,15 @@ setInterval(async () => {
 }
 
 static esp_err_t statusHandler(httpd_req_t* req) {
-    String json = "{\"line1\":\"" + lcdLine1 + "\",\"line2\":\"" + lcdLine2 + "\",\"alarm\":" + (lcdAlarm ? "true" : "false") + "}";
+    String l1 = "NORMAL | ARM:OFF", l2 = "System Ready";
+    bool al = false;
+    if (lcdMutex && xSemaphoreTake(lcdMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        l1 = lcdLine1;
+        l2 = lcdLine2;
+        al = lcdAlarm;
+        xSemaphoreGive(lcdMutex);
+    }
+    String json = "{\"line1\":\"" + l1 + "\",\"line2\":\"" + l2 + "\",\"alarm\":" + (al ? "true" : "false") + "}";
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json.c_str(), json.length());
 }

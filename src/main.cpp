@@ -111,25 +111,21 @@ void cycleArmMode() {
   if (__armmode == 0) {
     armMode = ARM_OFF;
     systemArmed = false;
-    setLaser(false);
     Serial.println(F("Arm mode: OFF"));
   } else if (__armmode == 1) {
     armMode = ARM_DAY_PIR;
     systemArmed = true;
     armGraceUntil = millis() + 3000;
-    setLaser(false);
     Serial.println(F("Arm mode: DAY (PIR)"));
   } else if (__armmode == 2) {
     armMode = ARM_NIGHT_LDR;
     systemArmed = true;
     armGraceUntil = millis() + 3000;
-    setLaser(true);
     Serial.println(F("Arm mode: NIGHT (LDR/Laser)"));
   } else {
     armMode = ARM_BOTH;
     systemArmed = true;
     armGraceUntil = millis() + 3000;
-    setLaser(true);
     Serial.println(F("Arm mode: BOTH"));
   }
   lastSystemArmed = systemArmed;
@@ -163,6 +159,7 @@ void setup() {
   startSmartWebServer();
 
   initRFID();
+  mfrc522.PCD_SetAntennaGain(mfrc522.RxGain_max);
   initAuth();
   pinMode(PIR, INPUT);
   pinMode(LDR, INPUT);
@@ -209,13 +206,18 @@ void loop() {
     }
   }
 
-  // Sync Telegram /arm and /disarm with armMode + Virtual LCD
-  if (systemArmed != lastSystemArmed) {
+  // Sync Telegram /arm and /disarm with armMode + Virtual LCD (edge-triggered)
+  int cmd = tgCmdAction;
+  if (cmd != 0) {
+    tgCmdAction = 0;
     lastSystemArmed = systemArmed;
-    armMode = systemArmed ? ARM_BOTH : ARM_OFF;
-    if (systemArmed) {
+    if (cmd == 1) {
+      armMode = ARM_BOTH;
+      mode = MODE_NORMAL;
       armGraceUntil = millis() + 3000;
+      Serial.println(F("Armed via Telegram (Door Locked, Mode: BOTH)"));
     } else {
+      armMode = ARM_OFF;
       if (AlarmActivated) {
         setAlarm(false);
         AlarmActivated = false;
@@ -223,9 +225,10 @@ void loop() {
       keypadLocked = false;
       wrongRfidAttempts = 0;
       wrongKeyAttempts = 0;
+      Serial.println(F("Disarmed via Telegram (Mode: OFF)"));
     }
     updateLcdStatus(String(mode == MODE_UNLOCKED ? "UNLOCKED | ARM:" : "NORMAL | ARM:") + armModeStr(),
-                    systemArmed ? "Armed via TG" : "Disarmed via TG", AlarmActivated);
+                    cmd == 1 ? "Armed via TG" : "Disarmed via TG", AlarmActivated);
   }
 
   // 3. DoorLock + Sensors state machine
@@ -264,30 +267,30 @@ void loop() {
 
   if (mode == MODE_NORMAL) {
     if (mfrc522.PICC_IsNewCardPresent() && mfrc522.PICC_ReadCardSerial()) {
-      byte readBuf[18] = {0};
-      if (rfidReadBlock(4, readBuf, key) && strcmp((char*)readBuf, RFID_TOKEN) == 0) {
-        Serial.println(F("RFID Unlocked ✅"));
-        mfrc522.PICC_HaltA();
-        mfrc522.PCD_StopCrypto1();
-        enterUnlockedMode("RFID");
-      } else {
-        Serial.println(F("RFID Access Denied ❌"));
-        wrongRfidAttempts++;
-        if (wrongRfidAttempts >= 3 && !AlarmActivated) {
-          setAlarm(true);
-          AlarmActivated = true;
-          systemArmed = true;
-          lastSystemArmed = true;
-          updateLcdStatus(String("ALARM! | ARM:") + armModeStr(), "3x Bad RFID", true);
-          Serial.println(F("ALARM: 3 wrong RFID attempts! 🚨"));
-          sendAlertAsync("🚨 ALARM: 3 wrong RFID attempts!");
-          triggerTelegramPhoto();
+        byte readBuf[18] = {0};
+        if (rfidReadBlock(4, readBuf, key) && strcmp((char*)readBuf, RFID_TOKEN) == 0) {
+          Serial.println(F("RFID Unlocked ✅"));
+          mfrc522.PICC_HaltA();
+          mfrc522.PCD_StopCrypto1();
+          enterUnlockedMode("RFID");
+        } else {
+          Serial.println(F("RFID Access Denied ❌"));
+          wrongRfidAttempts++;
+          if (wrongRfidAttempts >= 3 && !AlarmActivated) {
+            setAlarm(true);
+            AlarmActivated = true;
+            systemArmed = true;
+            lastSystemArmed = true;
+            updateLcdStatus(String("ALARM! | ARM:") + armModeStr(), "3x Bad RFID", true);
+            Serial.println(F("ALARM: 3 wrong RFID attempts! 🚨"));
+            sendAlertAsync("🚨 ALARM: 3 wrong RFID attempts!");
+            triggerTelegramPhoto();
+          }
+          mfrc522.PICC_HaltA();
+          mfrc522.PCD_StopCrypto1();
+          mfrc522.PCD_Init();
         }
-        mfrc522.PICC_HaltA();
-        mfrc522.PCD_StopCrypto1();
-        mfrc522.PCD_Init();
-      }
-      delay(400);
+        delay(400);
     }
 
     if (k) {
@@ -341,6 +344,8 @@ void loop() {
       mode = MODE_NORMAL;
       updateLcdStatus(String("NORMAL | ARM:") + armModeStr(), "Door Locked", AlarmActivated);
       Serial.println(F("Door Locked 🔒 (Normal Mode)"));
+    } else if (k) {
+      Serial.println(F("Door is UNLOCKED. Press [*] to Lock or [B] to Cycle Arm Mode."));
     }
   } else if (mode == MODE_ADMIN_MENU) {
     if (k == '1') {
@@ -412,4 +417,5 @@ void loop() {
       mode = MODE_NORMAL;
     }
   }
+  delay(2);
 }
